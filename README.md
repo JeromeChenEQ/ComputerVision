@@ -17,19 +17,17 @@ pip install -r requirements.txt
 ## Run
 
 ```bash
-python main.py          # dry run: detects gestures, prints what it would do
-python main.py --live   # actually changes the system volume (macOS)
+python main.py
 ```
 
 On first run the model (~7.5 MB) is downloaded to `models/`. macOS will ask
 for camera permission for your terminal or VS Code. Press `q` or `Esc` to quit.
 
-| Gesture     | Default action |
-|-------------|----------------|
-| Thumbs up   | Volume +10     |
-| Peace sign  | Volume −10     |
-| Fist        | Toggle mute    |
-| Open palm, point, pinch | Printed only (yours to map) |
+Both hands are tracked, each with its own gesture. Recognized gestures: fist,
+open palm, point, peace, thumbs up, pinch. No actions are mapped yet, so
+confirmed gestures are printed as `[Left] fist`, `[Right] peace`, and so on.
+To map one, add a `(hand, gesture): function` entry to `ACTIONS` in
+`actions.py`.
 
 ## How it works
 
@@ -44,12 +42,12 @@ webcam frame ─► hand_tracker.py ─► gestures.py ─► actions.py
 | `main.py` | Webcam loop, drawing, keyboard handling |
 | `hand_tracker.py` | Wraps MediaPipe: frame in, list of `Hand` (21 landmarks) out |
 | `gestures.py` | Geometry rules: which fingers are extended → gesture name; `GestureStabilizer` debounces flicker |
-| `actions.py` | Gesture → function mapping (`ACTIONS` dict) |
+| `actions.py` | (hand, gesture) → function mapping (`ACTIONS` dict, empty for now) |
 
 ## Things to try next
 
 - Tune `PINCH_THRESHOLD` and `hold_frames` for your camera.
 - Use `pinch_ratio()` as a continuous slider (volume, brightness).
 - Move the mouse with the index fingertip (`pyautogui`).
-- Add two-hand gestures (`--max-hands 2`).
+- Combine both hands (e.g. the distance between two pinches as a zoom).
 - Record landmarks and train a small classifier for custom gestures.

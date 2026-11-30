@@ -1,50 +1,33 @@
 """What each gesture actually does.
 
-Edit ACTIONS to remap gestures. By default main.py runs in dry-run mode and
-only prints. Pass --live to really change the system volume (macOS).
+No actions are mapped yet, so every confirmed gesture is just printed.
+To add one, map (hand, gesture) to a function, for example:
+
+    def say_hi() -> None:
+        print("hi!")
+
+    ACTIONS = {
+        ("Right", Gesture.THUMBS_UP): say_hi,
+        ("Left", Gesture.FIST): some_other_function,
+    }
+
+`hand` is "Left" or "Right", so the same gesture can do different things
+on each hand.
 """
 
 from __future__ import annotations
 
-import platform
-import subprocess
 from typing import Callable
 
 from gestures import Gesture
 
+ACTIONS: dict[tuple[str, Gesture], Callable[[], None]] = {}
 
-def _osascript(script: str) -> None:
-    if platform.system() != "Darwin":
-        print("  (system actions are only implemented for macOS)")
+
+def run_action(hand: str, gesture: Gesture) -> None:
+    fn = ACTIONS.get((hand, gesture))
+    if fn is None:
+        print(f"[{hand}] {gesture.value}")
         return
-    subprocess.run(["osascript", "-e", script], check=False)
-
-
-def volume_up() -> None:
-    _osascript("set volume output volume ((output volume of (get volume settings)) + 10)")
-
-
-def volume_down() -> None:
-    _osascript("set volume output volume ((output volume of (get volume settings)) - 10)")
-
-
-def toggle_mute() -> None:
-    _osascript("set volume output muted (not (output muted of (get volume settings)))")
-
-
-ACTIONS: dict[Gesture, tuple[str, Callable[[], None]]] = {
-    Gesture.THUMBS_UP: ("volume up", volume_up),
-    Gesture.PEACE: ("volume down", volume_down),
-    Gesture.FIST: ("toggle mute", toggle_mute),
-}
-
-
-def run_action(gesture: Gesture, live: bool = False) -> None:
-    entry = ACTIONS.get(gesture)
-    if entry is None:
-        print(f"[gesture] {gesture.value}")
-        return
-    label, fn = entry
-    print(f"[gesture] {gesture.value} -> {label}{'' if live else ' (dry run)'}")
-    if live:
-        fn()
+    print(f"[{hand}] {gesture.value} -> {fn.__name__}")
+    fn()
