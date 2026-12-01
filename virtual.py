@@ -1,0 +1,165 @@
+"""Virtual (AR) objects drawn on top of the webcam image.
+
+Three kinds:
+  Ball, Cube   simple shapes drawn with OpenCV
+  Sprite       any PNG you put in assets/ (transparent background works best)
+
+Each object knows its own position, so no detection is needed for it. The
+scene converts them to SceneObjects for the grab logic.
+"""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from objects import SceneObject
+
+ASSETS_DIR = Path(__file__).parent / "assets"
+
+
+class VirtualObject:
+    def __init__(self, label: str, center: tuple[float, float], size: float):
+        self.label = label
+        self.center = np.array(center, dtype=np.float32)
+        self.size = size
+        self.held_by: str | None = None  # "Left" / "Right" while grabbed
+
+    @property
+    def box(self) -> np.ndarray:
+        half = self.size / 2
+        x, y = self.center
+        return np.array([x - half, y - half, x + half, y + half], dtype=np.float32)
+
+    def to_scene_object(self) -> SceneObject:
+        return SceneObject(self.label, self.box, "virtual", 1.0, virtual=self)
+
+    def draw(self, frame: np.ndarray) -> None:
+        raise NotImplementedError
+
+
+class Ball(VirtualObject):
+    def __init__(self, center, size=90, color=(40, 90, 230)):
+        super().__init__("ball", center, size)
+        self.color = color
+
+    def draw(self, frame):
+        c = tuple(int(v) for v in self.center)
+        r = int(self.size / 2)
+        cv2.circle(frame, c, r, self.color, -1, cv2.LINE_AA)
+        # Small light spot up and to the left makes it look round.
+        hl = (c[0] - r // 3, c[1] - r // 3)
+        cv2.circle(frame, hl, max(r // 4, 2), (255, 255, 255), -1, cv2.LINE_AA)
+
+
+class Cube(VirtualObject):
+    def __init__(self, center, size=100, color=(60, 180, 60)):
+        super().__init__("cube", center, size)
+        self.color = np.array(color, dtype=np.float32)
+
+    def draw(self, frame):
+        # A fake-3D cube: front square plus a top and side face, shaded darker.
+        x1, y1, x2, y2 = self.box
+        d = self.size * 0.25  # depth offset
+        s = self.size - d     # front face size
+        front = np.array([[x1, y1 + d], [x1 + s, y1 + d], [x1 + s, y2], [x1, y2]])
+        top = np.array([[x1, y1 + d], [x1 + d, y1], [x2, y1], [x1 + s, y1 + d]])
+        side = np.array([[x1 + s, y1 + d], [x2, y1], [x2, y2 - d], [x1 + s, y2]])
+        for face, shade in ((top, 1.0), (side, 0.6), (front, 0.8)):
+            color = tuple(int(v) for v in self.color * shade)
+            cv2.fillPoly(frame, [face.astype(np.int32)], color, cv2.LINE_AA)
+            cv2.polylines(frame, [face.astype(np.int32)], True, (20, 20, 20), 1, cv2.LINE_AA)
+
+
+class Sprite(VirtualObject):
+    def __init__(self, label: str, image_bgra: np.ndarray, center, size=130):
+        super().__init__(label, center, size)
+        # Scale so the longest side equals `size`.
+        h, w = image_bgra.shape[:2]
+        scale = size / max(h, w)
+        self.image = cv2.resize(image_bgra, (max(1, int(w * scale)), max(1, int(h * scale))),
+                                interpolation=cv2.INTER_AREA)
+
+    @property
+    def box(self) -> np.ndarray:
+        h, w = self.image.shape[:2]
+        x, y = self.center
+        return np.array([x - w / 2, y - h / 2, x + w / 2, y + h / 2], dtype=np.float32)
+
+    def draw(self, frame):
+        overlay_bgra(frame, self.image, self.box[:2])
+
+
+def overlay_bgra(frame: np.ndarray, image: np.ndarray, top_left: np.ndarray) -> None:
+    """Paste a BGRA image onto a BGR frame, respecting transparency and
+    clipping at the frame edges."""
+    H, W = frame.shape[:2]
+    h, w = image.shape[:2]
+    x, y = int(top_left[0]), int(top_left[1])
+    fx1, fy1, fx2, fy2 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+    if fx1 >= fx2 or fy1 >= fy2:
+        return  # completely off screen
+    crop = image[fy1 - y:fy2 - y, fx1 - x:fx2 - x]
+    alpha = crop[:, :, 3:4].astype(np.float32) / 255.0
+    roi = frame[fy1:fy2, fx1:fx2]
+    roi[:] = (alpha * crop[:, :, :3] + (1 - alpha) * roi).astype(np.uint8)
+
+
+def load_sprites(folder: Path = ASSETS_DIR) -> list[tuple[str, np.ndarray]]:
+    """All PNGs in `folder` as (name, BGRA image). Name = file name without .png."""
+    sprites = []
+    for path in sorted(folder.glob("*.png")):
+        img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            print(f"Skipping unreadable image: {path}")
+            continue
+        if img.ndim == 2:  # grayscale
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)
+        elif img.shape[2] == 3:  # no transparency: make it fully opaque
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+        sprites.append((path.stem, img))
+    return sprites
+
+
+class VirtualScene:
+    def __init__(self, assets_dir: Path = ASSETS_DIR):
+        self.objects: list[VirtualObject] = []
+        self.sprites = load_sprites(assets_dir)
+        self._next_sprite = 0
+
+    def reset(self, width: int, height: int) -> None:
+        """Default layout: a ball, a cube and one of each PNG, along the bottom."""
+        self.objects.clear()
+        kinds = ["ball", "cube"] + ["sprite"] * len(self.sprites)
+        self._next_sprite = 0
+        for i, kind in enumerate(kinds):
+            x = width * (i + 1) / (len(kinds) + 1)
+            self.spawn(kind, (x, height * 0.75))
+
+    def spawn(self, kind: str, center: tuple[float, float] | None = None,
+              frame_size: tuple[int, int] | None = None) -> None:
+        if center is None:  # random spot, away from the edges
+            w, h = frame_size or (640, 480)
+            center = (random.uniform(0.2, 0.8) * w, random.uniform(0.3, 0.8) * h)
+        if kind == "ball":
+            self.objects.append(Ball(center))
+        elif kind == "cube":
+            self.objects.append(Cube(center))
+        elif kind == "sprite":
+            if not self.sprites:
+                print("No PNGs in assets/ to spawn.")
+                return
+            name, image = self.sprites[self._next_sprite % len(self.sprites)]
+            self._next_sprite += 1
+            self.objects.append(Sprite(name, image, center))
+
+    def draw(self, frame: np.ndarray) -> None:
+        # Held objects last, so they're drawn on top of the others.
+        for obj in sorted(self.objects, key=lambda o: o.held_by is not None):
+            obj.draw(frame)
+
+    def as_scene_objects(self) -> list[SceneObject]:
+        return [obj.to_scene_object() for obj in self.objects]

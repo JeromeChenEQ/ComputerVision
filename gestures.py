@@ -1,9 +1,13 @@
 """Turn 21 hand landmarks into a named gesture.
 
 This is plain geometry, with no machine learning: check which fingers are
-extended, then match that pattern against a small table. It's easy to
-understand and tweak. Once you outgrow it, you can train a small classifier
-on recorded landmarks instead.
+extended, then match that pattern against a small table. A few gestures
+share a finger pattern and need one extra check:
+  - thumbs up vs thumbs down: which way the thumb points
+  - L shape vs point: the angle between thumb and index
+  - OK vs pinch: whether the other three fingers are up
+
+Gestures that involve movement (like 6-7) live in motion.py.
 """
 
 from __future__ import annotations
@@ -14,8 +18,9 @@ import numpy as np
 
 # Landmark indices (see the diagram in hand_tracker.py).
 WRIST = 0
-THUMB_IP, THUMB_TIP = 3, 4
-INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 5, 9, 17
+THUMB_MCP, THUMB_IP, THUMB_TIP = 2, 3, 4
+INDEX_MCP, INDEX_TIP = 5, 8
+MIDDLE_MCP, PINKY_MCP = 9, 17
 
 # (tip, PIP joint) for the four non-thumb fingers.
 FINGERS = {
@@ -25,15 +30,23 @@ FINGERS = {
     "pinky": (20, 18),
 }
 
-# Thumb tip to index tip distance, as a fraction of hand size, below which
-# we call it a pinch. Tune this for your camera and hand.
+# --- Tuning knobs. All distances are fractions of hand size. ---------------
+
+# Thumb tip to index tip distance below which they count as touching.
 PINCH_THRESHOLD = 0.35
 
 # In a fist the thumb also touches the index tip, so a pinch additionally
-# needs the index tip held away from the palm (wrist to tip distance, as a
-# fraction of hand size). A curled index sits at about 0.8; a pinching one is
-# usually above 1.1.
+# needs the index tip held away from the palm (wrist to tip). A curled index
+# sits at about 0.8; a pinching one is usually above 1.1.
 PINCH_MIN_INDEX_REACH = 1.0
+
+# How far the thumb tip must be above/below its base knuckle to count as
+# thumbs up/down. If it's sideways (in between), it's neither.
+THUMB_VERTICAL_MIN = 0.3
+
+# Minimum angle in degrees between thumb and index for an L shape. Below
+# this, the thumb is just loose beside a pointing finger.
+L_MIN_ANGLE = 55.0
 
 
 class Gesture(str, Enum):
@@ -42,13 +55,25 @@ class Gesture(str, Enum):
     OPEN_PALM = "open_palm"
     POINT = "point"
     PEACE = "peace"
+    THREE = "three"
+    FOUR = "four"
     THUMBS_UP = "thumbs_up"
+    THUMBS_DOWN = "thumbs_down"
+    L_SHAPE = "l_shape"
+    PINKY_UP = "pinky_up"
     PINCH = "pinch"
+    OK = "ok"
+    SIX_SEVEN = "six_seven"  # two-hand movement, detected in motion.py
 
 
 def _dist(a: np.ndarray, b: np.ndarray) -> float:
     # Use only x and y. z (depth) from a single webcam is noisy.
     return float(np.linalg.norm(a[:2] - b[:2]))
+
+
+def _angle_deg(v1: np.ndarray, v2: np.ndarray) -> float:
+    cos = np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-6)
+    return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
 
 
 def hand_size(lm: np.ndarray) -> float:
@@ -78,33 +103,57 @@ def fingers_extended(lm: np.ndarray) -> dict[str, bool]:
 def pinch_ratio(lm: np.ndarray) -> float:
     """Thumb tip to index tip distance, as a fraction of hand size.
     About 0.1 when touching, above 1.0 when wide open. Handy as a slider."""
-    return _dist(lm[THUMB_TIP], lm[8]) / hand_size(lm)
+    return _dist(lm[THUMB_TIP], lm[INDEX_TIP]) / hand_size(lm)
 
 
-# Order: thumb, index, middle, ring, pinky.
+def thumb_index_angle(lm: np.ndarray) -> float:
+    """Angle between the thumb direction and the index direction, in degrees."""
+    thumb = lm[THUMB_TIP][:2] - lm[THUMB_MCP][:2]
+    index = lm[INDEX_TIP][:2] - lm[INDEX_MCP][:2]
+    return _angle_deg(thumb, index)
+
+
+# Key order: thumb, index, middle, ring, pinky.
 _PATTERNS: dict[tuple[bool, ...], Gesture] = {
     (False, False, False, False, False): Gesture.FIST,
     (True, True, True, True, True): Gesture.OPEN_PALM,
     (False, True, False, False, False): Gesture.POINT,
-    (True, True, False, False, False): Gesture.POINT,  # thumb is often loose
+    (True, True, False, False, False): Gesture.L_SHAPE,    # or POINT, see classify
     (False, True, True, False, False): Gesture.PEACE,
-    (True, False, False, False, False): Gesture.THUMBS_UP,
+    (False, True, True, True, False): Gesture.THREE,
+    (False, True, True, True, True): Gesture.FOUR,
+    (True, False, False, False, False): Gesture.THUMBS_UP,  # or DOWN, see classify
+    (False, False, False, False, True): Gesture.PINKY_UP,
 }
 
 
 def classify(lm: np.ndarray) -> Gesture:
-    # Check pinch first: during a pinch the finger states are ambiguous.
-    index_reach = _dist(lm[8], lm[WRIST]) / hand_size(lm)
-    if pinch_ratio(lm) < PINCH_THRESHOLD and index_reach > PINCH_MIN_INDEX_REACH:
+    f = fingers_extended(lm)
+
+    # Thumb and index touching: OK or pinch. Check these first, because
+    # while the fingers touch, the "is it extended?" test is unreliable.
+    touching = pinch_ratio(lm) < PINCH_THRESHOLD
+    if touching and f["middle"] and f["ring"] and f["pinky"]:
+        return Gesture.OK
+    index_reach = _dist(lm[INDEX_TIP], lm[WRIST]) / hand_size(lm)
+    if touching and index_reach > PINCH_MIN_INDEX_REACH:
         return Gesture.PINCH
 
-    f = fingers_extended(lm)
     key = (f["thumb"], f["index"], f["middle"], f["ring"], f["pinky"])
     gesture = _PATTERNS.get(key, Gesture.NONE)
 
-    # Image y grows downward, so "up" means the thumb tip is above the wrist.
-    if gesture is Gesture.THUMBS_UP and lm[THUMB_TIP][1] > lm[WRIST][1]:
-        return Gesture.NONE
+    if gesture is Gesture.THUMBS_UP:
+        # Image y grows downward: negative = thumb tip above its base.
+        dy = (lm[THUMB_TIP][1] - lm[THUMB_MCP][1]) / hand_size(lm)
+        if dy < -THUMB_VERTICAL_MIN:
+            return Gesture.THUMBS_UP
+        if dy > THUMB_VERTICAL_MIN:
+            return Gesture.THUMBS_DOWN
+        return Gesture.NONE  # thumb pointing sideways
+
+    if gesture is Gesture.L_SHAPE and thumb_index_angle(lm) < L_MIN_ANGLE:
+        return Gesture.POINT  # thumb is just loose, not spread out
+
     return gesture
 
 
