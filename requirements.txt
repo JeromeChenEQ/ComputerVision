@@ -2,3 +2,5 @@ mediapipe>=0.10.14
 opencv-python>=4.9
 numpy>=1.26
 ultralytics>=8.3  # YOLO; also installs PyTorch (large download)
+scikit-learn>=1.4  # learned gestures
+transformers>=4.45  # Depth Anything V2 depth model

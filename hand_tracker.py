@@ -52,6 +52,10 @@ class Hand:
     landmarks: np.ndarray
     handedness: str  # "Left" or "Right"
     score: float     # confidence of the handedness label
+    # Shape (21, 3): the same 21 points as a 3D hand shape in meters, centered
+    # on the hand (not on the camera). Used by depth.py to work out how far
+    # away the hand is.
+    world: np.ndarray | None = None
 
     def pixel(self, idx: int, width: int, height: int) -> tuple[int, int]:
         """Landmark `idx` converted to pixel coordinates."""
@@ -95,10 +99,12 @@ class HandTracker:
         result = self._landmarker.detect_for_video(image, ts_ms)
 
         hands = []
-        for landmarks, handedness in zip(result.hand_landmarks, result.handedness):
+        for landmarks, world, handedness in zip(result.hand_landmarks,
+                                                result.hand_world_landmarks, result.handedness):
             arr = np.array([[lm.x, lm.y, lm.z] for lm in landmarks], dtype=np.float32)
+            world_arr = np.array([[lm.x, lm.y, lm.z] for lm in world], dtype=np.float32)
             best = handedness[0]
-            hands.append(Hand(arr, best.category_name, best.score))
+            hands.append(Hand(arr, best.category_name, best.score, world_arr))
         return hands
 
     def close(self) -> None:

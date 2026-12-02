@@ -22,6 +22,7 @@ class SceneObject:
     source: Literal["real", "virtual"]
     confidence: float = 1.0           # YOLO's confidence; always 1.0 for virtual
     virtual: VirtualObject | None = None  # set for virtual objects, so grabbing can move them
+    depth_cm: float | None = None     # distance from the camera; None if unknown
 
     @property
     def center(self) -> np.ndarray:

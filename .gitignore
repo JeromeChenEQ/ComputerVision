@@ -3,5 +3,8 @@ __pycache__/
 *.pyc
 .DS_Store
 
-# Downloaded automatically on first run
+# Downloaded or trained models
 models/
+
+# Your recordings and webcam photos (personal; also large)
+data/
